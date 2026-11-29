@@ -1,10 +1,10 @@
 import fs from 'node:fs'
 
-import { type DouyinEmojiListResponse, DouyinVideoWorkResponse } from '@ikenxuan/amagi'
+import { type DouyinEmojiListResponse, type DouyinVideoWorkResponse } from '@ikenxuan/amagi'
 import type { RichTextEmojiDefinition } from '@kkk/richtext'
 import type { DouyinUserVideoListData } from '@template/template/douyin/user_profile/components/types'
 import { format } from 'date-fns'
-import karin, { type Elements, common, logger, Message, mkdirSync, segment, SendMessage } from 'node-karin'
+import karin, { type Elements, common, Message, mkdirSync, segment, SendMessage } from 'node-karin'
 
 import type { ParseWorkType } from '@/module/db'
 import {
@@ -39,17 +39,38 @@ import {
   parseEpisodePosterPageAction,
   setEpisodeSelectionMessage
 } from '@/module/utils/EpisodeSelection'
-import { douyinComments } from '@/platform/douyin'
+import { logger } from '@/module/utils/logger'
+import { douyinComments, sendDouyinCommentImages } from '@/platform/douyin'
 import { burnDouyinDanmaku, type DouyinDanmakuElem } from '@/platform/douyin/danmaku'
+import { pickChromiumImageUrl } from '@/platform/douyin/image'
 import { renderWorkImage } from '@/platform/douyin/push/render'
 import { toDouyinShortUrl } from '@/platform/douyin/shortUrl'
-import { buildDouyinWorkDetail } from '@/platform/douyin/types'
+import { buildDouyinWorkDetail, mergeDouyinArticleInfo } from '@/platform/douyin/types'
 import { douyinProcessVideos, type dyVideo, buildDouyinPlayUrl } from '@/platform/douyin/videoQuality'
 import { getDouyinLiveImageSendPolicy } from '@/platform/douyin/workType'
 import { DouyinDataTypes, DouyinIdData } from '@/types'
 
 let mp4size = ''
 let img
+
+const sendDouyinForward = async (event: Message, elements: Elements[], options: { source: string; prompt: string; summary: string }) => {
+  if (event.bot.adapter?.name === '@karinjs/console') {
+    for (const element of elements) await event.reply(element)
+    return
+  }
+
+  const forward = common.makeForward(
+    elements,
+    Config.app.fakeForward ? event.sender.userId : event.bot.account.selfId,
+    Config.app.fakeForward ? event.sender.nick : event.bot.account.name
+  )
+  await event.bot.sendForwardMsg(event.contact, forward, {
+    ...options,
+    summary: options.summary.replace('{count}', String(forward.length)),
+    news: [{ text: '点击查看解析结果' }]
+  })
+}
+
 export class DouYin extends Base {
   e: Message
   type: DouyinDataTypes[keyof DouyinDataTypes]
@@ -82,31 +103,56 @@ export class DouYin extends Base {
     }
     switch (this.type) {
       case 'one_work': {
-        const VideoData = await this.amagi.douyin.fetcher.parseWork({
-          aweme_id: data.aweme_id
-        })
+        const useAppWork = Config.laboratory?.douyinApp?.dailyWork ?? false
+        const promise = useAppWork
+          ? this.amagi.douyin.app.work({ aweme_id: data.aweme_id })
+          : this.amagi.douyin.web.work({ aweme_id: data.aweme_id })
 
-        if (VideoData.data.aweme_detail === null) {
+        const workData = await promise
+
+        if (workData.data.aweme_detail === null) {
           throw new Error('获取作品详情失败，可能是因为该作品已被删除或设置为私密。')
         }
-        // 根据 API 返回的数据判断作品类型，而不是依赖 URL
-        // aweme_type: 0,4,55=视频, 68=图集, 163=文章
-
         /**
-         * 根据 aweme_type 判断作品类型
-         * - `0`、`4`、`55`、`61`：视频作品；`4` 是剧集合集
-         * - `163`：文章作品
-         * - `68`：图文作品（含图集、合辑等）
+         * 作品类型判定：以 API 返回的 aweme_type 为准，不依赖 URL。
+         *
+         * aweme_type 取值说明：
+         * - 0、55、61 —— 视频作品
+         * - 4        —— 剧集合集（视频）
+         * - 68       —— 图文作品（图集、合辑等）
+         * - 163      —— 文章作品
          */
-        const aweme_type = VideoData.data.aweme_detail.aweme_type
-        const isArticle = aweme_type === 163
-        const isVideo = aweme_type === 0 || aweme_type === 4 || aweme_type === 55 || aweme_type === 61
+        const aweme_type = workData.data.aweme_detail.aweme_type
 
-        const CommentsData = await this.amagi.douyin.fetcher.fetchWorkComments({
-          aweme_id: data.aweme_id,
-          number: Config.douyin.numcomment
-        })
-        this.is_slides = VideoData.data.aweme_detail.is_slides === true
+        const isArticle = aweme_type === 163
+        const isVideo = [0, 4, 55, 61].includes(aweme_type)
+        const isTimeLimitedDaily = workData.data.aweme_detail.is_25_story === 1 || workData.data.aweme_detail.is_story === 1
+
+        if (isArticle && useAppWork && workData.data.aweme_detail.article_info) {
+          try {
+            const webWork = await this.amagi.douyin.web.work({ aweme_id: data.aweme_id })
+            const webArticleInfo = webWork.data.aweme_detail?.article_info
+            if (webArticleInfo) {
+              workData.data.aweme_detail.article_info = mergeDouyinArticleInfo(workData.data.aweme_detail.article_info, webArticleInfo)
+            }
+          } catch {
+            logger.warn(`获取文章 Web 正文失败，继续使用 App 返回的文章内容 (aweme_id=${data.aweme_id})`)
+          }
+        }
+
+        const useAppComments = Config.laboratory?.douyinApp?.appComments ?? false
+        const CommentsData = isTimeLimitedDaily
+          ? undefined
+          : useAppComments
+            ? await this.amagi.douyin.app.comments({
+                aweme_id: data.aweme_id,
+                number: Config.douyin.numcomment
+              })
+            : await this.amagi.douyin.web.comments({
+                aweme_id: data.aweme_id,
+                number: Config.douyin.numcomment
+              })
+        this.is_slides = workData.data.aweme_detail.is_slides === true
         // 统计用的内容形态，与下面渲染 `Type` 用的是同一套判定，保证统计口径和用户看到的一致
         this.workType = isArticle ? 'article' : isVideo ? 'video' : this.is_slides ? 'collection' : 'gallery'
         let g_video_url = ''
@@ -118,12 +164,12 @@ export class DouYin extends Base {
         if (!isVideo && !isArticle) {
           switch (true) {
             // 图集
-            case this.is_slides === false && VideoData.data.aweme_detail.images !== null: {
+            case this.is_slides === false && workData.data.aweme_detail.images !== null: {
               const image_data = []
               const imageres = []
               let image_url = ''
               // 使用可选链和空值合并操作符确保安全访问
-              const images = VideoData.data.aweme_detail.images ?? []
+              const images = workData.data.aweme_detail.images ?? []
 
               // 检查是否包含 live 图（clip_type !== 2）
               const hasLiveImage = images.some((item) => (item.clip_type ?? 2) !== 2)
@@ -135,7 +181,7 @@ export class DouYin extends Base {
                 let hasGeneratedLivePhoto = false // 标记是否生成了实况图
 
                 // 设置标题
-                const title = VideoData.data.aweme_detail.preview_title.substring(0, 50).replace(/[\\/:*?"<>|\r\n]/g, ' ')
+                const title = workData.data.aweme_detail.preview_title.substring(0, 50).replace(/[\\/:*?"<>|\r\n]/g, ' ')
                 g_title = title
 
                 /** 下载 BGM（如果存在） */
@@ -143,13 +189,13 @@ export class DouYin extends Base {
                 let bgmContext: LiveImageMergeOptions['context'] | null = null
                 const mergeMode = Config.douyin.liveImageMergeMode ?? 'independent'
 
-                if (VideoData.data.aweme_detail.music) {
+                if (workData.data.aweme_detail.music) {
                   let mp3Path = ''
-                  if (VideoData.data.aweme_detail.music.play_url.uri === '') {
-                    const extraData = JSON.parse(VideoData.data.aweme_detail.music.extra)
+                  if (workData.data.aweme_detail.music.play_url.uri === '') {
+                    const extraData = JSON.parse(workData.data.aweme_detail.music.extra)
                     mp3Path = extraData.original_song_url
                   } else {
-                    mp3Path = VideoData.data.aweme_detail.music.play_url.uri
+                    mp3Path = workData.data.aweme_detail.music.play_url.uri
                   }
 
                   liveimgbgm = await downloadFile(mp3Path, {
@@ -164,7 +210,11 @@ export class DouYin extends Base {
 
                   // 静态图片，clip_type为2或undefined
                   if (imageItem.clip_type === 2 || imageItem.clip_type === undefined) {
-                    image_url = imageItem.url_list[2] || imageItem.url_list[1]
+                    image_url = pickChromiumImageUrl(imageItem.url_list[2], imageItem.url_list[1], imageItem.url_list[0]) ?? ''
+                    if (!image_url) {
+                      imagenum--
+                      continue
+                    }
                     const imageUrl = await processImageUrl(image_url, g_title, index)
                     processedImages.push(segment.image(imageUrl))
 
@@ -185,6 +235,7 @@ export class DouYin extends Base {
                    */
                   const liveVideo = imageItem.video
                   if (!liveVideo) continue
+                  const staticImageUrl = pickChromiumImageUrl(imageItem.url_list)
                   const liveimg = await downloadFile(buildDouyinPlayUrl(liveVideo.play_addr_h264), {
                     title: `Douyin_tmp_V_${Date.now()}.mp4`,
                     headers: this.headers
@@ -194,8 +245,8 @@ export class DouYin extends Base {
                     const outputPath = Common.tempDri.video + `Douyin_Result_${Date.now()}.mp4`
                     const loopCount = imageItem.clip_type === 4 ? 1 : 3
                     let staticImgPath = ''
-                    if (imageItem.url_list?.[0]) {
-                      const staticImg = await downloadFile(imageItem.url_list[0], {
+                    if (staticImageUrl) {
+                      const staticImg = await downloadFile(staticImageUrl, {
                         title: `Douyin_static_${Date.now()}_${index}.jpg`,
                         headers: this.headers,
                         filepath: Common.tempDri.images + `Douyin_static_${Date.now()}_${index}.jpg`
@@ -242,7 +293,7 @@ export class DouYin extends Base {
                     }
 
                     // 生成实况图（clip_type === 5 是 livePhoto）
-                    if (shouldGenerateLivePhoto && imageItem.clip_type === 5 && imageItem.url_list?.[0]) {
+                    if (shouldGenerateLivePhoto && imageItem.clip_type === 5 && staticImageUrl) {
                       let hasPushedMotionPhotoCover = false
                       if (staticImgPath) {
                         const motionPhotoCoverPath =
@@ -260,7 +311,7 @@ export class DouYin extends Base {
                         }
                       }
                       if (!hasPushedMotionPhotoCover) {
-                        const imageUrl = await processImageUrl(imageItem.url_list[0], g_title, index)
+                        const imageUrl = await processImageUrl(staticImageUrl, g_title, index)
                         processedImages.push(segment.image(imageUrl))
                       } else {
                         hasGeneratedLivePhoto = true // 标记已生成实况图
@@ -283,18 +334,12 @@ export class DouYin extends Base {
 
                 try {
                   if (processedImages.length === 0) {
-                    logger.warn(`抖音图集解析未生成可发送内容，aweme_id=${VideoData.data.aweme_detail.aweme_id}`)
+                    logger.warn(`抖音图集解析未生成可发送内容，aweme_id=${workData.data.aweme_detail.aweme_id}`)
                   } else {
-                    const Element = common.makeForward(
-                      processedImages,
-                      Config.app.fakeForward ? this.e.sender.userId : this.e.bot.account.selfId,
-                      Config.app.fakeForward ? this.e.sender.nick : this.e.bot.account.name
-                    )
-                    await this.e.bot.sendForwardMsg(this.e.contact, Element, {
+                    await sendDouyinForward(this.e, processedImages, {
                       source: '图集内容',
-                      summary: `查看${Element.length}张图片/视频消息`,
-                      prompt: '抖音图集解析结果',
-                      news: [{ text: '点击查看解析结果' }]
+                      summary: '查看{count}张图片/视频消息',
+                      prompt: '抖音图集解析结果'
                     })
                   }
                 } finally {
@@ -309,12 +354,13 @@ export class DouYin extends Base {
                 // 纯静态图集，使用原有逻辑
                 for (const [index, imageItem] of images.entries()) {
                   // 获取图片地址，优先使用第三个URL，其次使用第二个URL
-                  image_url = imageItem.url_list[2] || imageItem.url_list[1]
+                  image_url = pickChromiumImageUrl(imageItem.url_list[2], imageItem.url_list[1], imageItem.url_list[0]) ?? ''
 
                   // 处理标题，去除特殊字符
-                  const title = VideoData.data.aweme_detail.preview_title.substring(0, 50).replace(/[\\/:*?"<>|\r\n]/g, ' ')
+                  const title = workData.data.aweme_detail.preview_title.substring(0, 50).replace(/[\\/:*?"<>|\r\n]/g, ' ')
                   g_title = title
 
+                  if (!image_url) continue
                   const imageUrl = await processImageUrl(image_url, g_title, index)
                   imageres.push(segment.image(imageUrl))
                   imagenum++
@@ -326,6 +372,10 @@ export class DouYin extends Base {
                       .getData()
                       .then((data) => fs.promises.writeFile(path, Buffer.from(data)))
                   }
+                }
+                if (imageres.length === 0) {
+                  logger.warn(`抖音图集没有 Chromium 可显示的图片候选，aweme_id=${workData.data.aweme_detail.aweme_id}`)
+                  break
                 }
                 const res = common.makeForward(
                   imageres,
@@ -349,7 +399,7 @@ export class DouYin extends Base {
               break
             }
             // 合辑
-            case VideoData.data.aweme_detail.is_slides === true && VideoData.data.aweme_detail.images !== null: {
+            case workData.data.aweme_detail.is_slides === true && workData.data.aweme_detail.images !== null: {
               const images: Elements[] = []
               const temp: fileInfo[] = []
               let hasGeneratedLivePhoto = false // 标记是否生成了实况图
@@ -359,14 +409,14 @@ export class DouYin extends Base {
               let bgmContext: LiveImageMergeOptions['context'] | null = null
               const mergeMode = Config.douyin.liveImageMergeMode ?? 'independent'
 
-              if (VideoData.data.aweme_detail.music) {
+              if (workData.data.aweme_detail.music) {
                 let mp3Path = ''
                 // 该声音由于版权原因在当前地区不可用
-                if (VideoData.data.aweme_detail.music.play_url.uri === '') {
-                  const extraData = JSON.parse(VideoData.data.aweme_detail.music.extra)
+                if (workData.data.aweme_detail.music.play_url.uri === '') {
+                  const extraData = JSON.parse(workData.data.aweme_detail.music.extra)
                   mp3Path = extraData.original_song_url
                 } else {
-                  mp3Path = VideoData.data.aweme_detail.music.play_url.uri
+                  mp3Path = workData.data.aweme_detail.music.play_url.uri
                 }
 
                 liveimgbgm = await downloadFile(mp3Path, {
@@ -376,7 +426,7 @@ export class DouYin extends Base {
                 temp.push(liveimgbgm)
               }
 
-              const images1 = VideoData.data.aweme_detail.images ?? []
+              const images1 = workData.data.aweme_detail.images ?? []
               if (!images1.length) {
                 logger.debug('未获取到合辑的图片数据')
               }
@@ -385,13 +435,19 @@ export class DouYin extends Base {
                 imagenum++
                 // 静态图片，clip_type为2或undefined
                 if (item.clip_type === 2 || item.clip_type === undefined) {
-                  const imageUrl = await processImageUrl(item.url_list[0], g_title, index)
+                  const staticImageUrl = pickChromiumImageUrl(item.url_list)
+                  if (!staticImageUrl) {
+                    imagenum--
+                    continue
+                  }
+                  const imageUrl = await processImageUrl(staticImageUrl, g_title, index)
                   images.push(segment.image(imageUrl))
                   continue
                 }
                 /** 动图/短片（同图集分支：`video` 在生成类型里是可选的，没有就跳过这一项） */
                 const liveVideo = item.video
                 if (!liveVideo) continue
+                const staticImageUrl = pickChromiumImageUrl(item.url_list)
                 const livePhoto = await downloadFile(buildDouyinPlayUrl(liveVideo.play_addr_h264), {
                   title: `Douyin_tmp_V_${Date.now()}.mp4`,
                   headers: this.headers
@@ -401,8 +457,8 @@ export class DouYin extends Base {
                   const outputPath = Common.tempDri.video + `Douyin_Result_${Date.now()}.mp4`
                   const loopCount = item.clip_type === 4 ? 1 : 3
                   let staticImgPath = ''
-                  if (item.url_list?.[0]) {
-                    const staticImg = await downloadFile(item.url_list[0], {
+                  if (staticImageUrl) {
+                    const staticImg = await downloadFile(staticImageUrl, {
                       title: `Douyin_static_${Date.now()}_${index}.jpg`,
                       headers: this.headers,
                       filepath: Common.tempDri.images + `Douyin_static_${Date.now()}_${index}.jpg`
@@ -449,7 +505,7 @@ export class DouYin extends Base {
                   }
 
                   // 生成实况图（clip_type === 5 是 livePhoto，clip_type === 4 短片按视频发送）
-                  if (shouldGenerateLivePhoto && item.clip_type === 5 && item.url_list?.[0]) {
+                  if (shouldGenerateLivePhoto && item.clip_type === 5 && staticImageUrl) {
                     let hasPushedMotionPhotoCover = false
                     if (staticImgPath) {
                       const motionPhotoCoverPath = Common.tempDri.images + `MVIMG_${format(new Date(), 'yyyyMMdd_HHmmss_SSS')}_${index}.jpg`
@@ -466,7 +522,7 @@ export class DouYin extends Base {
                       }
                     }
                     if (!hasPushedMotionPhotoCover) {
-                      const imageUrl = await processImageUrl(item.url_list[0], g_title, index)
+                      const imageUrl = await processImageUrl(staticImageUrl, g_title, index)
                       images.push(segment.image(imageUrl))
                     } else {
                       hasGeneratedLivePhoto = true // 标记已生成实况图
@@ -489,18 +545,12 @@ export class DouYin extends Base {
 
               try {
                 if (images.length === 0) {
-                  logger.warn(`抖音合辑解析未生成可发送内容，aweme_id=${VideoData.data.aweme_detail.aweme_id}`)
+                  logger.warn(`抖音合辑解析未生成可发送内容，aweme_id=${workData.data.aweme_detail.aweme_id}`)
                 } else {
-                  const Element = common.makeForward(
-                    images,
-                    Config.app.fakeForward ? this.e.sender.userId : this.e.bot.account.selfId,
-                    Config.app.fakeForward ? this.e.sender.nick : this.e.bot.account.name
-                  )
-                  await this.e.bot.sendForwardMsg(this.e.contact, Element, {
+                  await sendDouyinForward(this.e, images, {
                     source: '合辑内容',
-                    summary: `查看${Element.length}张图片/视频消息`,
-                    prompt: '抖音合辑解析结果',
-                    news: [{ text: '点击查看解析结果' }]
+                    summary: '查看{count}张图片/视频消息',
+                    prompt: '抖音合辑解析结果'
                   })
                 }
               } finally {
@@ -514,8 +564,8 @@ export class DouYin extends Base {
         }
 
         /** 背景音乐 */
-        if (VideoData.data.aweme_detail.music) {
-          const music = VideoData.data.aweme_detail.music
+        if (workData.data.aweme_detail.music) {
+          const music = workData.data.aweme_detail.music
           let music_url = ''
           // 该声音由于版权原因在当前地区不可用
           if (music.play_url.uri === '') {
@@ -526,7 +576,7 @@ export class DouYin extends Base {
           }
           if (!isVideo && Config.app.removeCache === false && music_url !== undefined) {
             try {
-              const title = g_title ?? VideoData.data.aweme_detail.preview_title.substring(0, 50).replace(/[\\/:*?"<>|\r\n]/g, ' ')
+              const title = g_title ?? workData.data.aweme_detail.preview_title.substring(0, 50).replace(/[\\/:*?"<>|\r\n]/g, ' ')
               const path = Common.tempDri.images + `${title}.mp3`
               await downloadFile(music_url, { title, filepath: path })
             } catch (error) {
@@ -561,26 +611,26 @@ export class DouYin extends Base {
         let selectedVideo: dyVideo | null = null
         if (isVideo) {
           // 视频地址特殊判断：play_addr_h264、play_addr、
-          video = VideoData.data.aweme_detail.video as VideoType
+          video = workData.data.aweme_detail.video as VideoType
           FPS = video.bit_rate[0]?.FPS ?? '获取失败' // FPS
 
           logger.debug(`开始排除不符合条件的视频分辨率；\n
               共拥有${logger.yellow(video.bit_rate.length)}个视频源\n
-              视频ID：${logger.green(VideoData.data.aweme_detail.aweme_id)}\n
-              分享链接：${logger.green(VideoData.data.aweme_detail.share_url)}
+              视频ID：${logger.green(workData.data.aweme_detail.aweme_id)}\n
+              分享链接：${logger.green(workData.data.aweme_detail.share_url)}
               `)
           // 只把选中项取到局部变量，不再原地覆盖 video.bit_rate：
           // video 是 aweme_detail.video 的同一个引用，覆盖它会把整个作品详情的视频源列表截断成一项，
           // 污染后面所有拿 Detail_Data 的下游（渲染、推送复用）。
           selectedVideo = douyinProcessVideos(video.bit_rate, Config.douyin.videoQuality, Config.douyin.maxAutoVideoSize)[0] ?? null
           if (!selectedVideo) {
-            throw new Error(`未找到可用的视频源，aweme_id=${VideoData.data.aweme_detail.aweme_id}`)
+            throw new Error(`未找到可用的视频源，aweme_id=${workData.data.aweme_detail.aweme_id}`)
           }
           // url_list[2] 是 www.douyin.com/aweme/v1/play 的包装 URL，会按 Douyin 负载均衡 302
           // 到任意 CDN，部分 CDN（如 cjjd14.com、n98-v-ncdnon）返回非 MP4 乱码字节。
           // 直接用 url_list[0] 的签名直链规避包装跳转。
           g_video_url = selectedVideo.play_addr.url_list[0] ?? selectedVideo.play_addr.url_list[1] ?? selectedVideo.play_addr.url_list[2]
-          const title = VideoData.data.aweme_detail.preview_title.substring(0, 80).replace(/[\\/:*?"<>|\r\n]/g, ' ') // video title
+          const title = workData.data.aweme_detail.preview_title.substring(0, 80).replace(/[\\/:*?"<>|\r\n]/g, ' ') // video title
           g_title = title
           mp4size = (selectedVideo.play_addr.data_size / (1024 * 1024)).toFixed(2)
         }
@@ -589,17 +639,20 @@ export class DouYin extends Base {
           if (Config.douyin.videoInfoMode === 'text') {
             // 构建回复内容数组
             const replyContent: SendMessage = []
-            const { digg_count, share_count, collect_count, comment_count, recommend_count } = VideoData.data.aweme_detail.statistics
-            const coverImageUrl = isArticle
-              ? VideoData.data.aweme_detail.video.origin_cover.url_list[0]
-              : isVideo
-                ? (VideoData.data.aweme_detail.video.animated_cover?.url_list[0] ?? VideoData.data.aweme_detail.video.cover.url_list[0])
-                : VideoData.data.aweme_detail.images![0].url_list[0]
-            const coverUrl = await processImageUrl(coverImageUrl, VideoData.data.aweme_detail.desc)
+            const { digg_count, share_count, collect_count, comment_count, recommend_count } = workData.data.aweme_detail.statistics
+            const detail = workData.data.aweme_detail
+            const coverImageUrl = pickChromiumImageUrl(
+              isArticle ? detail.video?.origin_cover?.url_list : undefined,
+              isVideo ? detail.video?.animated_cover?.url_list : undefined,
+              isVideo ? detail.video?.cover?.url_list : undefined,
+              isVideo ? detail.video?.origin_cover?.url_list : undefined,
+              !isVideo && !isArticle ? detail.images?.flatMap((image) => image.url_list) : undefined
+            )
+            const coverUrl = coverImageUrl ? await processImageUrl(coverImageUrl, detail.desc) : ''
             const contentMap = {
-              cover: segment.image(coverUrl),
-              title: segment.text(`\n📺 标题: ${VideoData.data.aweme_detail.desc}\n`),
-              author: segment.text(`\n👤 作者: ${VideoData.data.aweme_detail.author.nickname}\n`),
+              cover: coverUrl ? segment.image(coverUrl) : undefined,
+              title: segment.text(`\n📺 标题: ${workData.data.aweme_detail.desc}\n`),
+              author: segment.text(`\n👤 作者: ${workData.data.aweme_detail.author.nickname}\n`),
               stats: segment.text(formatVideoStats(digg_count, share_count, collect_count, comment_count, recommend_count))
             }
             // 重新排序
@@ -613,8 +666,8 @@ export class DouYin extends Base {
               this.e.reply(replyContent)
             }
           } else {
-            const aweme = VideoData.data.aweme_detail
-            const userProfile = await this.amagi.douyin.fetcher.fetchUserProfile({
+            const aweme = workData.data.aweme_detail
+            const userProfile = await this.amagi.douyin.web.userProfile({
               sec_uid: aweme.author.sec_uid
             })
             // 作品详情二维码统一用抖音签发的短链：视频作品用选档后的下载直链、
@@ -639,16 +692,16 @@ export class DouYin extends Base {
           }
         }
 
-        if (Config.douyin.sendContent.includes('comment')) {
-          const EmojiData = await this.amagi.douyin.fetcher.fetchEmojiList()
+        if (Config.douyin.sendContent.includes('comment') && !isTimeLimitedDaily && CommentsData) {
+          const EmojiData = await this.amagi.douyin.web.emojis()
           const list = Emoji(EmojiData.data)
-          const douyinCommentsRes = await douyinComments(CommentsData.data, list)
+          const douyinCommentsRes = await douyinComments(CommentsData.data, list, { app: useAppComments })
           if (!douyinCommentsRes.CommentsData.length) {
             await this.e.reply('这个作品没有评论 ~')
           } else {
             const suggest: string[] = []
-            if (VideoData.data.aweme_detail?.suggest_words?.suggest_words) {
-              for (const item of VideoData.data.aweme_detail.suggest_words.suggest_words) {
+            if (workData.data.aweme_detail?.suggest_words?.suggest_words) {
+              for (const item of workData.data.aweme_detail.suggest_words.suggest_words) {
                 if (item.words && item.scene === 'comment_top_rec') {
                   for (const v of item.words) {
                     if (v.word) {
@@ -658,7 +711,7 @@ export class DouYin extends Base {
                 }
               }
             }
-            const aweme = VideoData.data.aweme_detail
+            const aweme = workData.data.aweme_detail
             const img = await Render(this.e, 'douyin/comment', {
               Type: isArticle ? '文章' : isVideo ? '视频' : this.is_slides ? '合辑' : '图集',
               CommentsData: douyinCommentsRes.CommentsData,
@@ -678,7 +731,7 @@ export class DouYin extends Base {
               Resolution: selectedVideo ? `${selectedVideo.play_addr.width} x ${selectedVideo.play_addr.height}` : null,
               maxDepth: 6,
               Author: aweme.author.nickname,
-              AuthorAvatar: aweme.author.avatar_thumb.url_list[0],
+              AuthorAvatar: pickChromiumImageUrl(aweme.author.avatar_thumb.url_list) ?? '',
               Statistics: {
                 digg_count: aweme.statistics.digg_count,
                 comment_count: aweme.statistics.comment_count,
@@ -687,25 +740,10 @@ export class DouYin extends Base {
               },
               CreateTime: aweme.create_time
             })
-            const messageElements = []
-            if (Config.douyin.commentImageCollection && douyinCommentsRes.image_url.length > 0) {
-              for (const [index, v] of douyinCommentsRes.image_url.entries()) {
-                const imageUrl = await processImageUrl(v, VideoData.data.aweme_detail.desc, index)
-                messageElements.push(segment.image(imageUrl))
-              }
-              const res = common.makeForward(
-                messageElements,
-                Config.app.fakeForward ? this.e.sender.userId : this.e.bot.account.selfId,
-                Config.app.fakeForward ? this.e.sender.nick : this.e.bot.account.name
-              )
-              await this.e.bot.sendForwardMsg(this.e.contact, res, {
-                source: '评论图片收集',
-                summary: `查看${messageElements.length}张图片`,
-                prompt: '抖音评论解析结果',
-                news: [{ text: '点击查看解析结果' }]
-              })
+            if (Config.douyin.commentImageCollection && douyinCommentsRes.image_media.length > 0) {
+              await sendDouyinCommentImages(this.e, douyinCommentsRes.image_media, workData.data.aweme_detail.desc)
             }
-            this.e.reply(img)
+            await this.e.reply(img)
           }
         }
 
@@ -717,7 +755,7 @@ export class DouYin extends Base {
             try {
               const duration = video.duration // 视频时长（毫秒）
               logger.debug(`[抖音] 视频时长: ${duration}ms, 开始获取弹幕数据`)
-              const danmakuData = await this.amagi.douyin.fetcher.fetchDanmakuList({
+              const danmakuData = await this.amagi.douyin.web.danmaku({
                 aweme_id: data.aweme_id,
                 duration
               })
@@ -789,10 +827,10 @@ export class DouYin extends Base {
 
       case 'user_dynamic': {
         this.workType = 'dynamic'
-        const rawData = await this.amagi.douyin.fetcher.fetchUserVideoList({
+        const rawData = await this.amagi.douyin.web.userWorks({
           sec_uid: data.sec_uid
         })
-        const userProfileData = await this.amagi.douyin.fetcher.fetchUserProfile({
+        const userProfileData = await this.amagi.douyin.web.userProfile({
           sec_uid: data.sec_uid
         })
 
@@ -806,7 +844,7 @@ export class DouYin extends Base {
             aweme_id: aweme.aweme_id,
             is_top: aweme.is_top === 1,
             title: aweme.desc || aweme.item_title || '无标题',
-            cover: aweme.video.cover.url_list[0],
+            cover: pickChromiumImageUrl(aweme.video.cover.url_list) ?? '',
             duration: aweme.video?.duration || 0,
             create_time: aweme.create_time,
             statistics: {
@@ -834,11 +872,11 @@ export class DouYin extends Base {
           user: {
             head_image:
               user.cover_and_head_image_info.profile_cover_list.length > 0
-                ? user.cover_and_head_image_info.profile_cover_list[0].cover_url?.url_list[0] || null
+                ? (pickChromiumImageUrl(user.cover_and_head_image_info.profile_cover_list[0].cover_url?.url_list) ?? null)
                 : null,
             nickname: user.nickname ?? '',
             short_id: user.unique_id === '' ? user.short_id : user.unique_id,
-            avatar: user.avatar_larger?.url_list?.[0] || user.avatar_thumb?.url_list?.[0] || '',
+            avatar: pickChromiumImageUrl(user.avatar_larger?.url_list, user.avatar_thumb?.url_list) ?? '',
             signature: user.signature,
             follower_count: user.follower_count,
             following_count: user.following_count,
@@ -890,7 +928,7 @@ export class DouYin extends Base {
         /** 单次最多拉取的集数，超出部分不展示 */
         const episodeLimit = 200
         const timeoutSeconds = EPISODE_SELECTION_TTL_SECONDS
-        const MixData = await this.amagi.douyin.fetcher.fetchMixAweme({ mix_id: data.mix_id, number: episodeLimit })
+        const MixData = await this.amagi.douyin.web.mixWorks({ mix_id: data.mix_id, number: episodeLimit })
         const awemeList = MixData.data.aweme_list
         const first = awemeList[0]
         if (!first) {
@@ -907,8 +945,8 @@ export class DouYin extends Base {
           // 末尾的话题标签对选集没用
           title: aweme.desc.replace(/#\S+/g, '').trim(),
           duration: aweme.video.duration,
-          cover: aweme.video.cover?.url_list?.[0] ?? '',
-          originCover: aweme.video.origin_cover?.url_list?.[0] ?? ''
+          cover: pickChromiumImageUrl(aweme.video.cover?.url_list) ?? '',
+          originCover: pickChromiumImageUrl(aweme.video.origin_cover?.url_list) ?? ''
         }))
         // 最新一集在前，和 B 站番剧一致；翻页时上一页往更新的方向翻
         const displayEpisodes = [...episodes].sort((a, b) => b.episode - a.episode)
@@ -921,14 +959,14 @@ export class DouYin extends Base {
           Render(this.e, 'douyin/mix', {
             kind: isPlaylet ? 'playlet' : 'collection',
             mix_name: mixInfo.mix_name,
-            image_url: mixInfo.cover_url.url_list[0],
+            image_url: pickChromiumImageUrl(mixInfo.cover_url.url_list) ?? '',
             // 短剧每集文案都是同一段剧情简介；普通合集每集文案就是各自的标题，没有合集级简介
             desc: isPlaylet ? (displayEpisodes[0]?.title ?? '') : '',
             total_episode: totalEpisode,
             updated_to_episode: mixInfo.statis.updated_to_episode,
             author: {
               nickname: author.nickname,
-              avatar: author.avatar_thumb.url_list[0],
+              avatar: pickChromiumImageUrl(author.avatar_thumb.url_list) ?? '',
               short_id: author.unique_id === '' ? author.short_id : author.unique_id,
               follower_count: author.follower_count,
               verified: !!author.custom_verify || !!author.enterprise_verify_reason
@@ -1079,7 +1117,7 @@ export class DouYin extends Base {
       }
       case 'music_work': {
         this.workType = 'music'
-        const MusicData = await this.amagi.douyin.fetcher.fetchMusicInfo({
+        const MusicData = await this.amagi.douyin.web.music({
           music_id: data.music_id
         })
         // 生成类型里 `music_info` 可空（样本里有一条就是 null），先兜住再往下读
@@ -1089,7 +1127,7 @@ export class DouYin extends Base {
           return true
         }
         const sec_uid = musicInfo.sec_uid
-        const UserData = await this.amagi.douyin.fetcher.fetchUserProfile({ sec_uid })
+        const UserData = await this.amagi.douyin.web.userProfile({ sec_uid })
         // if (UserData.data.status_code === 2) {
         //   const new_UserData.data = await getDouyinData('搜索数据', Config.cookies.douyin, { query: data.music_info.author })
         //   if (new_UserData.data.data[0].type === 4 && new_UserData.data.data[0].card_unique_name === 'user') {
@@ -1102,12 +1140,25 @@ export class DouYin extends Base {
           return true
         }
         img = await Render(this.e, 'douyin/musicinfo', {
-          image_url: musicInfo.cover_hd.url_list[0],
+          image_url:
+            pickChromiumImageUrl(
+              musicInfo.cover_hd.url_list,
+              musicInfo.cover_large?.url_list,
+              musicInfo.cover_medium?.url_list,
+              musicInfo.cover_thumb?.url_list
+            ) ?? '',
           desc: musicInfo.title,
           music_id: musicInfo.id.toString(),
           create_time: Time(0),
           user_count: Count(musicInfo.user_count),
-          avater_url: musicInfo.avatar_large?.url_list[0] || UserData.data.user.avatar_larger.url_list[0],
+          avater_url:
+            pickChromiumImageUrl(
+              musicInfo.avatar_large?.url_list,
+              musicInfo.avatar_medium?.url_list,
+              musicInfo.avatar_thumb?.url_list,
+              UserData.data.user.avatar_larger.url_list,
+              UserData.data.user.avatar_thumb?.url_list
+            ) ?? '',
           fans: UserData.data.user.mplatform_followers_count || UserData.data.user.follower_count,
           following_count: UserData.data.user.following_count,
           total_favorited: UserData.data.user.total_favorited,
@@ -1135,7 +1186,7 @@ export class DouYin extends Base {
       }
       case 'live_room_detail': {
         this.workType = 'live'
-        const UserInfoData = await this.amagi.douyin.fetcher.fetchUserProfile({
+        const UserInfoData = await this.amagi.douyin.web.userProfile({
           sec_uid: data.sec_uid
         })
         if (UserInfoData.data.user.live_status === 1) {
@@ -1155,21 +1206,21 @@ export class DouYin extends Base {
           // room_id 在 amagi 里是 internalParam（不在公开参数类型里）：用变量承载，
           // 保住原来的 `room_id_str` 查询参数，也不与公开契约的类型检查打架
           const liveParams = { room_id: UserInfoData.data.user.room_id_str, web_rid: room_data.owner.web_rid }
-          const live_data = await this.amagi.douyin.fetcher.fetchLiveRoomInfo(liveParams)
+          const live_data = await this.amagi.douyin.web.liveRoom(liveParams)
           const liveItem = live_data.data.data.data[0]
           const user = UserInfoData.data.user
           const streamExtra = liveItem.stream_url?.extra
           const resolution = streamExtra ? `${streamExtra.width}x${streamExtra.height}` : liveItem.stream_url?.default_resolution || ''
 
           const img = await Render(this.e, 'douyin/live', {
-            image_url: liveItem.cover?.url_list[0],
+            image_url: pickChromiumImageUrl(liveItem.cover?.url_list) ?? '',
             text: liveItem.title,
             partition_title: live_data.data.data.partition_road_map?.partition?.title || '未知分区',
             room_id: room_data.owner.web_rid,
             online_viewers: Count(Number(liveItem.room_view_stats?.display_value)),
             total_viewers: liveItem.stats?.total_user_str || '刚开播无法获取',
             username: user.nickname,
-            avater_url: user.avatar_larger.url_list[0],
+            avater_url: pickChromiumImageUrl(user.avatar_larger.url_list, user.avatar_thumb?.url_list) ?? '',
             fans: Count(user.follower_count),
             share_url: 'https://live.douyin.com/' + room_data.owner.web_rid,
             dynamicTYPE: '直播间信息',
@@ -1221,7 +1272,7 @@ export const Emoji = (data: DouyinEmojiListResponse): RichTextEmojiDefinition[] 
   for (const i of data.emoji_list) {
     list.push({
       name: i.display_name,
-      url: i.emoji_url.url_list[0] ?? ''
+      url: pickChromiumImageUrl(i.emoji_url.url_list) ?? ''
     })
   }
 

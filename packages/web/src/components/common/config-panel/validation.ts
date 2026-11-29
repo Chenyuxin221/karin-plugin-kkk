@@ -22,7 +22,12 @@ const getNumberError = (value: unknown, rule: NumberValidationRule): string => {
 
 const addNumberValidation = (errors: Record<string, string>, config: ConfigType, rule: NumberValidationRule) => {
   if (rule.disabled) return
-  const error = getNumberError(getValue(config, rule.path, 0), rule)
+
+  // 缺失字段由默认配置兜底，不能按 0 校验：旧配置添加新字段后会在用户看不到的页签里报错并锁死保存按钮
+  const value = getValue<unknown>(config, rule.path, undefined)
+  if (value === undefined || value === null) return
+
+  const error = getNumberError(value, rule)
   if (error) errors[toPathKey(rule.path)] = error
 }
 
@@ -238,6 +243,21 @@ export const validateConfig = (config: ConfigType | null): Record<string, string
   ]
 
   numberRules.forEach((rule) => addNumberValidation(errors, config, rule))
+
+  const douyinAppConfig = ['commandParse', 'dailyWork', 'appComments'].some((key) =>
+    getValue<boolean>(config, ['laboratory', 'douyinApp', key], false)
+  )
+  if (douyinAppConfig) {
+    const signUrl = getValue<string>(config, ['laboratory', 'douyinApp', 'signUrl'], '').trim()
+    try {
+      const url = new URL(signUrl)
+      if (!/^https?:\/\/[^/?#]+\/?$/i.test(signUrl) || url.username || url.password || url.search || url.hash || url.pathname !== '/') {
+        throw new Error('invalid signer URL')
+      }
+    } catch {
+      errors['laboratory.douyinApp.signUrl'] = '请填写 HTTP(S) 签名服务的 base URL，不支持接口路径、自定义路径前缀、查询参数或凭据'
+    }
+  }
 
   if (appLivePhotoMode === 'video_only') {
     delete errors['app.livePhotoSystem']

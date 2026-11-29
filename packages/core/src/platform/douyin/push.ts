@@ -32,6 +32,7 @@ import type { DouyinListItem } from '@/platform/douyin/types'
 import { getDouyinLiveImageSendPolicy, getWorkTypeDisplayName, getWorkTypeInfo } from '@/platform/douyin/workType'
 import type { douyinPushItem } from '@/types/config/pushlist'
 
+import { pickChromiumImageUrl } from './image'
 import { processFavoriteList } from './push/favorite'
 import { processLiveStream } from './push/live'
 import { processPostList } from './push/post'
@@ -128,7 +129,7 @@ export class DouYinpush extends Base {
       if (!item.sec_uid && item.short_id) {
         try {
           logger.info(`自动获取用户 ${item.remark || item.short_id} 的 sec_uid`)
-          const searchResult = await this.amagi.douyin.fetcher.searchContent({
+          const searchResult = await this.amagi.douyin.web.search({
             query: item.short_id,
             type: 'user'
           })
@@ -459,7 +460,9 @@ export class DouYinpush extends Base {
                 for (const [index, item] of images1.entries()) {
                   // 静态图片，clip_type为2或undefined
                   if (item.clip_type === 2 || item.clip_type === undefined) {
-                    const imageUrl = await processImageUrl(item.url_list[0], Detail_Data.desc, index)
+                    const sourceImageUrl = pickChromiumImageUrl(item.url_list)
+                    if (!sourceImageUrl) continue
+                    const imageUrl = await processImageUrl(sourceImageUrl, Detail_Data.desc, index)
                     images.push(segment.image(imageUrl))
                     continue
                   }
@@ -470,6 +473,7 @@ export class DouYinpush extends Base {
                     logger.warn(`合辑第 ${index + 1} 个动态媒体缺少视频源，跳过`)
                     continue
                   }
+                  const staticImageUrl = pickChromiumImageUrl(item.url_list)
                   const liveimg = await downloadFile(buildDouyinPlayUrl(livePlayAddr), {
                     title: `Douyin_tmp_V_${Date.now()}.mp4`,
                     headers: douyinBaseHeaders
@@ -479,8 +483,8 @@ export class DouYinpush extends Base {
                     const outputPath = Common.tempDri.video + `Douyin_Result_${Date.now()}.mp4`
                     const loopCount = item.clip_type === 4 ? 1 : 3
                     let staticImgPath = ''
-                    if (item.url_list?.[0]) {
-                      const staticImg = await downloadFile(item.url_list[0], {
+                    if (staticImageUrl) {
+                      const staticImg = await downloadFile(staticImageUrl, {
                         title: `Douyin_static_${Date.now()}_${index}.jpg`,
                         headers: douyinBaseHeaders,
                         filepath: Common.tempDri.images + `Douyin_static_${Date.now()}_${index}.jpg`
@@ -529,7 +533,7 @@ export class DouYinpush extends Base {
                     }
 
                     // 生成实况图（clip_type === 5 是 livePhoto）
-                    if (shouldGenerateLivePhoto && item.clip_type === 5 && item.url_list?.[0]) {
+                    if (shouldGenerateLivePhoto && item.clip_type === 5 && staticImageUrl) {
                       let hasPushedMotionPhotoCover = false
                       if (staticImgPath) {
                         const motionPhotoCoverPath =
@@ -547,7 +551,7 @@ export class DouYinpush extends Base {
                         }
                       }
                       if (!hasPushedMotionPhotoCover) {
-                        const imageUrl = await processImageUrl(item.url_list[0], Detail_Data.desc, index)
+                        const imageUrl = await processImageUrl(staticImageUrl, Detail_Data.desc, index)
                         images.push(segment.image(imageUrl))
                       } else {
                         hasGeneratedLivePhoto = true // 标记已生成实况图
@@ -623,7 +627,7 @@ export class DouYinpush extends Base {
                   for (const [index, item] of Detail_Data.images.entries()) {
                     // 静态图片，clip_type为2或undefined
                     if (item.clip_type === 2 || item.clip_type === undefined) {
-                      const image_url = item.url_list[2] ?? item.url_list[1]
+                      const image_url = pickChromiumImageUrl(item.url_list[2], item.url_list[1], item.url_list[0])
                       if (!image_url) continue
                       const imageUrl = await processImageUrl(image_url, Detail_Data.desc, index)
                       processedImages.push(segment.image(imageUrl))
@@ -636,6 +640,7 @@ export class DouYinpush extends Base {
                       logger.warn(`图集第 ${index + 1} 个动态媒体缺少视频源，跳过`)
                       continue
                     }
+                    const staticImageUrl = pickChromiumImageUrl(item.url_list)
                     const liveimg = await downloadFile(buildDouyinPlayUrl(livePlayAddr), {
                       title: `Douyin_tmp_V_${Date.now()}.mp4`,
                       headers: douyinBaseHeaders
@@ -645,8 +650,8 @@ export class DouYinpush extends Base {
                       const outputPath = Common.tempDri.video + `Douyin_Result_${Date.now()}.mp4`
                       const loopCount = item.clip_type === 4 ? 1 : 3
                       let staticImgPath = ''
-                      if (item.url_list?.[0]) {
-                        const staticImg = await downloadFile(item.url_list[0], {
+                      if (staticImageUrl) {
+                        const staticImg = await downloadFile(staticImageUrl, {
                           title: `Douyin_static_${Date.now()}_${index}.jpg`,
                           headers: douyinBaseHeaders,
                           filepath: Common.tempDri.images + `Douyin_static_${Date.now()}_${index}.jpg`
@@ -695,7 +700,7 @@ export class DouYinpush extends Base {
                       }
 
                       // 生成实况图（clip_type === 5 是 livePhoto）
-                      if (shouldGenerateLivePhoto && item.clip_type === 5 && item.url_list?.[0]) {
+                      if (shouldGenerateLivePhoto && item.clip_type === 5 && staticImageUrl) {
                         let hasPushedMotionPhotoCover = false
                         if (staticImgPath) {
                           const motionPhotoCoverPath =
@@ -713,7 +718,7 @@ export class DouYinpush extends Base {
                           }
                         }
                         if (!hasPushedMotionPhotoCover) {
-                          const imageUrl = await processImageUrl(item.url_list[0], Detail_Data.desc, index)
+                          const imageUrl = await processImageUrl(staticImageUrl, Detail_Data.desc, index)
                           processedImages.push(segment.image(imageUrl))
                         } else {
                           hasGeneratedLivePhoto = true // 标记已生成实况图
@@ -819,7 +824,7 @@ export class DouYinpush extends Base {
 
         logger.debug(`开始获取用户：${item.remark}（${sec_uid}）的内容，推送类型：${pushTypes.join(', ')}`)
 
-        const userinfo = await this.amagi.douyin.fetcher.fetchUserProfile({ sec_uid })
+        const userinfo = await this.amagi.douyin.web.userProfile({ sec_uid })
 
         const targets = item.group_id.map((groupWithBot) => {
           const [groupId, botId] = groupWithBot.split(':')
@@ -855,7 +860,7 @@ export class DouYinpush extends Base {
           switch (pushType) {
             case 'post':
               listName = '作品列表'
-              const videolist = await this.amagi.douyin.fetcher.fetchUserVideoList({
+              const videolist = await this.amagi.douyin.web.userWorks({
                 sec_uid,
                 number: 15
               })
@@ -863,7 +868,7 @@ export class DouYinpush extends Base {
               break
             case 'favorite':
               listName = '喜欢列表'
-              const favoritelist = await this.amagi.douyin.fetcher.fetchUserFavoriteList({
+              const favoritelist = await this.amagi.douyin.web.userLikes({
                 sec_uid,
                 number: 15
               })
@@ -873,7 +878,7 @@ export class DouYinpush extends Base {
               break
             case 'recommend':
               listName = '推荐列表'
-              const recommendlist = await this.amagi.douyin.fetcher.fetchUserRecommendList({
+              const recommendlist = await this.amagi.douyin.web.userRecommendations({
                 sec_uid,
                 number: 15
               })
@@ -1072,7 +1077,7 @@ export class DouYinpush extends Base {
 
     for (const subscription of subscriptions) {
       const sec_uid = subscription.sec_uid
-      const userInfo = await this.amagi.douyin.fetcher.fetchUserProfile({ sec_uid })
+      const userInfo = await this.amagi.douyin.web.userProfile({ sec_uid })
 
       // 查找配置文件中对应的全局开关状态
       const configItem = Config.pushlist.douyin?.find((item: douyinPushItem) => item.sec_uid === sec_uid)
@@ -1080,7 +1085,7 @@ export class DouYinpush extends Base {
       const pushTypes = configItem?.pushTypes || ['post']
 
       renderOpt.push({
-        avatar_img: userInfo.data.user.avatar_larger.url_list[0],
+        avatar_img: pickChromiumImageUrl(userInfo.data.user.avatar_larger.url_list, userInfo.data.user.avatar_thumb?.url_list) ?? '',
         username: userInfo.data.user.nickname,
         short_id: userInfo.data.user.unique_id === '' ? userInfo.data.user.short_id : userInfo.data.user.unique_id,
         fans: this.count(userInfo.data.user.follower_count),
@@ -1166,7 +1171,7 @@ export class DouYinpush extends Base {
     if (updateList.length > 0) {
       for (const i of updateList) {
         // 从外部数据源获取用户备注信息
-        const userinfo = await this.amagi.douyin.fetcher.fetchUserProfile({ sec_uid: i.sec_uid })
+        const userinfo = await this.amagi.douyin.web.userProfile({ sec_uid: i.sec_uid })
         const remark = userinfo.data.user.nickname
 
         // 在配置文件中找到对应的用户，并更新其备注信息

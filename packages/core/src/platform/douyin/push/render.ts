@@ -1,4 +1,5 @@
 import type { DouyinUserProfileResponse } from '@ikenxuan/amagi'
+import type { DataOf, LoadedRegistry } from '@karinjs/template-react'
 import {
   createHashtagNode,
   createLineBreakNode,
@@ -12,14 +13,28 @@ import { format, fromUnixTime } from 'date-fns'
 import type { ImageElement, Message } from 'node-karin'
 
 import { Count, Render } from '@/module/utils'
-import { douyinFetcher } from '@/module/utils/amagiClient'
+import { douyinWebApi } from '@/module/utils/amagiClient'
+import { pickChromiumImageUrl, processDouyinImageUrl, resolveDouyinWorkCoverUrl } from '@/platform/douyin/image'
 import type { DouyinAwemeImage, DouyinLiveDetailData, DouyinTextExtra, DouyinWorkDetailData } from '@/platform/douyin/types'
 import { type dyVideo, formatDouyinQualityLabel } from '@/platform/douyin/videoQuality'
 
-import { DouyinWorkMainType, type DouyinWorkTypeInfo, getWorkCoverUrl, getWorkTypeInfo } from '../workType'
+import { DouyinWorkMainType, type DouyinWorkTypeInfo, getWorkTypeInfo } from '../workType'
 
 /** 作品作者或订阅者用户对象（aweme author 与用户主页 user 的联合） */
 type DouyinUserLike = DouyinWorkDetailData['author'] | DouyinUserProfileResponse['user']
+
+/**
+ * 推送场景需要按目标机器人附加不同的隐水印；普通解析则保持原始三参数调用，
+ * 既避免重复截图，也让不带水印选项的调用保持与上游渲染契约一致。
+ */
+async function renderPushImage<P extends keyof LoadedRegistry>(
+  event: Message,
+  path: P,
+  data: DataOf<LoadedRegistry[P]>,
+  skipWatermark: boolean
+): Promise<ImageElement[]> {
+  return skipWatermark ? Render(event, path, data, { skipWatermark: true }) : Render(event, path, data)
+}
 
 /**
  * 处理作品描述
@@ -36,6 +51,16 @@ function desc(Desc: string | undefined) {
  * @param Detail_Data - 作品详情数据，包含 cooperation_info、user_info、author 等字段
  * @returns 合作信息对象，如果不存在则返回 undefined
  */
+/** 从多种头像尺寸中选 Chromium 可显示的 URL；URI 兜底只用于响应未返回任何 URL 列表的旧形状。 */
+function pickUserAvatarUrl(...images: Array<{ uri?: string; url_list?: (string | undefined)[] } | null | undefined>): string | undefined {
+  const listedCandidates = images.flatMap((image) => image?.url_list ?? []).filter((url): url is string => Boolean(url?.trim()))
+  const listedUrl = pickChromiumImageUrl(...images.map((image) => image?.url_list))
+  if (listedUrl || listedCandidates.length > 0) return listedUrl
+
+  const uri = images.find((image) => image?.uri)?.uri
+  return uri ? cdnAvatar(uri) : undefined
+}
+
 function buildCooperationInfo(Detail_Data: DouyinWorkDetailData):
   | {
       co_creator_nums: number
@@ -61,7 +86,11 @@ function buildCooperationInfo(Detail_Data: DouyinWorkDetailData):
   )
 
   const co_creators = rawCreators.map((c) => {
-    const avatarUrl = c.avatar_thumb?.url_list?.[0] ?? (c.avatar_thumb?.uri ? `https://p3.douyinpic.com/${c.avatar_thumb.uri}` : undefined)
+    const avatarUrl =
+      pickChromiumImageUrl(c.avatar_thumb?.url_list) ??
+      (!c.avatar_thumb?.url_list?.some((url) => typeof url === 'string' && url.trim()) && c.avatar_thumb?.uri
+        ? `https://p3.douyinpic.com/${c.avatar_thumb.uri}`
+        : undefined)
 
     return {
       avatar_url: avatarUrl,
@@ -81,8 +110,11 @@ function buildCooperationInfo(Detail_Data: DouyinWorkDetailData):
   ) {
     co_creators.unshift({
       avatar_url:
-        Detail_Data.author.avatar_thumb?.url_list?.[0] ??
-        (Detail_Data.author.avatar_thumb?.uri ? `https://p3.douyinpic.com/${Detail_Data.author.avatar_thumb.uri}` : undefined),
+        pickChromiumImageUrl(Detail_Data.author.avatar_thumb?.url_list) ??
+        (!Detail_Data.author.avatar_thumb?.url_list?.some((url) => typeof url === 'string' && url.trim()) &&
+        Detail_Data.author.avatar_thumb?.uri
+          ? `https://p3.douyinpic.com/${Detail_Data.author.avatar_thumb.uri}`
+          : undefined),
       nickname: Detail_Data.author.nickname,
       role_title: '作者'
     })
@@ -114,8 +146,7 @@ function cdnAvatar(uri: string): string {
  * 获取作品作者头像，优先沿用用户主页的高清头像，解析侧缺少主页数据时回退到作品作者头像。
  */
 function getUserAvatar(user: DouyinUserLike | null | undefined): string {
-  if (user?.avatar_larger?.uri) return cdnAvatar(user.avatar_larger.uri)
-  return pickImageUrl(user?.avatar_larger, user?.avatar_medium, user?.avatar_thumb) ?? ''
+  return pickUserAvatarUrl(user?.avatar_larger, user?.avatar_medium, user?.avatar_thumb) ?? ''
 }
 
 /** 图文内单张媒体的模板类型。 */
@@ -168,9 +199,11 @@ function buildImageList(
   const imageItems = images
     .map((img, index) => ({
       url:
-        index === 0
-          ? (img.url_list[2] ?? img.url_list[1] ?? img.url_list[0] ?? fallbackCover)
-          : (img.url_list[1] ?? img.url_list[0] ?? img.url_list[2] ?? ''),
+        pickChromiumImageUrl(
+          index === 0
+            ? [img.url_list[2], img.url_list[1], img.url_list[0], fallbackCover]
+            : [img.url_list[1], img.url_list[0], img.url_list[2]]
+        ) ?? '',
       media_type: getImageMediaType(img)
     }))
     .filter((item) => {
@@ -183,7 +216,7 @@ function buildImageList(
 
   return {
     images: imageItems,
-    total_count: images.length
+    total_count: imageItems.length
   }
 }
 
@@ -325,7 +358,7 @@ async function resolveMentionTokens(
     uniqueSecUids.map(async (secUid) => {
       if (mentionCache.has(secUid)) return
       try {
-        const userInfo = await douyinFetcher.fetchUserProfile({ sec_uid: secUid })
+        const userInfo = await douyinWebApi.userProfile({ sec_uid: secUid })
         const user = userInfo.data.user
         const nickname = user.nickname?.trim()
         mentionCache.set(secUid, user.sec_uid === secUid && nickname ? `@${nickname}` : null)
@@ -403,11 +436,7 @@ function extractSuggestWord(Detail_Data: DouyinWorkDetailData): { hint_text: str
  * @returns 可直接渲染的图片 URL，不存在时返回 undefined
  */
 function pickImageUrl(...images: Array<{ url_list?: (string | undefined)[] } | null | undefined>): string | undefined {
-  for (const image of images) {
-    const url = image?.url_list?.find((item): item is string => typeof item === 'string' && item.length > 0)
-    if (url) return url
-  }
-  return undefined
+  return pickChromiumImageUrl(...images.map((image) => image?.url_list))
 }
 
 /**
@@ -489,14 +518,14 @@ export interface RenderWorkImageOptions {
   shareLink: string
   /** 作品类型标签，显示在图片头部 */
   dynamicTypeLabel?: string
-  /** 是否跳过隐水印嵌入（推送场景在每个目标机器人发送前单独嵌入） */
-  skipWatermark?: boolean
   /**
    * 视频作品按画质偏好选中、即将下载发送的那一路视频源（见 `douyinProcessVideos`）。
    * 卡片上展示的清晰度/分辨率/HDR 标记都从它派生，
    * 保证和后续实际下载的那一路视频源一致；非视频作品或未选档时不传。
    */
   videoSource?: dyVideo | null
+  /** 是否跳过隐水印嵌入（推送场景在每个目标机器人发送前单独嵌入） */
+  skipWatermark?: boolean
 }
 
 /**
@@ -522,10 +551,9 @@ function getDefaultPushLabel(workTypeInfo: DouyinWorkTypeInfo): string {
  */
 export async function renderWorkImage(options: RenderWorkImageOptions): Promise<ImageElement[]> {
   const { e, Detail_Data, create_time, shareLink, videoSource, skipWatermark = false } = options
-  const renderOpts = skipWatermark ? { skipWatermark: true } : undefined
   const workTypeInfo = getWorkTypeInfo(Detail_Data)
   const dynamicTypeLabel = options.dynamicTypeLabel ?? getDefaultPushLabel(workTypeInfo)
-  const coverUrl = getWorkCoverUrl(workTypeInfo, Detail_Data)
+  const coverUrl = await resolveDouyinWorkCoverUrl(workTypeInfo, Detail_Data)
   const formatTime = format(fromUnixTime(create_time), 'yyyy-MM-dd HH:mm')
   const user = Detail_Data.user_info?.user ?? Detail_Data.author
   if (!user) return []
@@ -541,12 +569,13 @@ export async function renderWorkImage(options: RenderWorkImageOptions): Promise<
       if (!articleInfo) return []
       const content = JSON.parse(articleInfo.article_content)
       const fe_data = JSON.parse(articleInfo.fe_data)
-      return await Render(
+      return await renderPushImage(
         e,
         'douyin/article-work',
         {
           title: articleInfo.article_title,
           markdown: content.markdown,
+          cover_url: await processDouyinImageUrl(coverUrl).catch(() => coverUrl),
           images: fe_data.image_list || [],
           read_time: fe_data.read_time || 0,
           dianzan: Count(Detail_Data.statistics.digg_count),
@@ -562,7 +591,7 @@ export async function renderWorkImage(options: RenderWorkImageOptions): Promise<
           粉丝: Count(user.follower_count),
           share_url: shareLink
         },
-        renderOpts
+        skipWatermark
       )
     }
 
@@ -571,7 +600,7 @@ export async function renderWorkImage(options: RenderWorkImageOptions): Promise<
       const title = await buildDescRichText(desc(rawDesc), Detail_Data.text_extra, 0, mentionCache)
       const emptyDesc = createRichTextDocument([], { platform: 'douyin' })
 
-      return await Render(
+      return await renderPushImage(
         e,
         'douyin/video-work',
         {
@@ -607,19 +636,25 @@ export async function renderWorkImage(options: RenderWorkImageOptions): Promise<
           dynamicTYPE: dynamicTypeLabel,
           cooperation_info: cooperationInfo
         },
-        renderOpts
+        skipWatermark
       )
     }
 
     case DouyinWorkMainType.IMAGE: {
-      const cover = Detail_Data.images?.[0]?.url_list[2] ?? Detail_Data.images?.[0]?.url_list[1] ?? coverUrl
+      const cover =
+        pickChromiumImageUrl(
+          Detail_Data.images?.[0]?.url_list[2],
+          Detail_Data.images?.[0]?.url_list[1],
+          Detail_Data.images?.[0]?.url_list[0],
+          coverUrl
+        ) ?? ''
       const rawDesc = Detail_Data.desc ?? ''
       const splitDesc = splitTitleAndBody(rawDesc)
       const titleOffset = rawDesc.length - splitDesc.body.length
       const title = splitDesc.title ? await buildDescRichText(splitDesc.title, Detail_Data.text_extra, 0, mentionCache) : undefined
       const bodyText = splitDesc.title && !splitDesc.body ? '' : desc(splitDesc.body)
       const richDesc = await buildDescRichText(bodyText, Detail_Data.text_extra, titleOffset, mentionCache)
-      return await Render(
+      return await renderPushImage(
         e,
         'douyin/image-work',
         {
@@ -644,7 +679,7 @@ export async function renderWorkImage(options: RenderWorkImageOptions): Promise<
           dynamicTYPE: dynamicTypeLabel,
           cooperation_info: cooperationInfo
         },
-        renderOpts
+        skipWatermark
       )
     }
 
@@ -677,13 +712,12 @@ export interface RenderFavoriteRecommendOptions {
  */
 export async function renderFavoriteImage(options: RenderFavoriteRecommendOptions): Promise<ImageElement[]> {
   const { e, Detail_Data, create_time, shareLink, remark, skipWatermark = false } = options
-  const renderOpts = skipWatermark ? { skipWatermark: true } : undefined
   const workTypeInfo = getWorkTypeInfo(Detail_Data)
-  const coverUrl = getWorkCoverUrl(workTypeInfo, Detail_Data)
+  const coverUrl = await resolveDouyinWorkCoverUrl(workTypeInfo, Detail_Data)
   const authorUserInfo = Detail_Data.author_user_info
   const subscriberUser = Detail_Data.user_info.user
 
-  return await Render(
+  return await renderPushImage(
     e,
     'douyin/favorite-list',
     {
@@ -696,14 +730,14 @@ export async function renderFavoriteImage(options: RenderFavoriteRecommendOption
       tuijian: Count(Detail_Data.statistics.recommend_count),
       create_time: format(fromUnixTime(create_time), 'yyyy-MM-dd HH:mm'),
       liker_username: remark,
-      liker_avatar: cdnAvatar(subscriberUser.avatar_larger.uri),
+      liker_avatar: getUserAvatar(subscriberUser),
       liker_douyin_id: douyinId(subscriberUser),
       author_username: Detail_Data.author.nickname,
-      author_avatar: authorUserInfo ? cdnAvatar(authorUserInfo.user.avatar_larger.uri) : Detail_Data.author.avatar_thumb.url_list[0],
+      author_avatar: getUserAvatar(authorUserInfo?.user ?? Detail_Data.author),
       author_douyin_id: authorUserInfo ? douyinId(authorUserInfo.user) : douyinId(Detail_Data.author),
       share_url: shareLink
     },
-    renderOpts
+    skipWatermark
   )
 }
 
@@ -715,13 +749,12 @@ export async function renderFavoriteImage(options: RenderFavoriteRecommendOption
  */
 export async function renderRecommendImage(options: RenderFavoriteRecommendOptions): Promise<ImageElement[]> {
   const { e, Detail_Data, create_time, shareLink, remark, skipWatermark = false } = options
-  const renderOpts = skipWatermark ? { skipWatermark: true } : undefined
   const workTypeInfo = getWorkTypeInfo(Detail_Data)
-  const coverUrl = getWorkCoverUrl(workTypeInfo, Detail_Data)
+  const coverUrl = await resolveDouyinWorkCoverUrl(workTypeInfo, Detail_Data)
   const authorUserInfo = Detail_Data.author_user_info
   const recommenderUser = Detail_Data.user_info.user
 
-  return await Render(
+  return await renderPushImage(
     e,
     'douyin/recommend-list',
     {
@@ -734,14 +767,14 @@ export async function renderRecommendImage(options: RenderFavoriteRecommendOptio
       tuijian: Count(Detail_Data.statistics.recommend_count),
       create_time: format(fromUnixTime(create_time), 'yyyy-MM-dd HH:mm'),
       recommender_username: remark,
-      recommender_avatar: cdnAvatar(recommenderUser.avatar_larger.uri),
+      recommender_avatar: getUserAvatar(recommenderUser),
       recommender_douyin_id: douyinId(recommenderUser),
       author_username: Detail_Data.author.nickname,
-      author_avatar: authorUserInfo ? cdnAvatar(authorUserInfo.user.avatar_larger.uri) : Detail_Data.author.avatar_thumb.url_list[0],
+      author_avatar: getUserAvatar(authorUserInfo?.user ?? Detail_Data.author),
       author_douyin_id: authorUserInfo ? douyinId(authorUserInfo.user) : douyinId(Detail_Data.author),
       share_url: shareLink
     },
-    renderOpts
+    skipWatermark
   )
 }
 
@@ -766,7 +799,6 @@ export interface RenderLiveImageOptions {
  */
 export async function renderLiveImage(options: RenderLiveImageOptions): Promise<ImageElement[]> {
   const { e, Detail_Data, skipWatermark = false } = options
-  const renderOpts = skipWatermark ? { skipWatermark: true } : undefined
   const dynamicTypeLabel = options.dynamicTypeLabel ?? '直播动态推送'
   const user = Detail_Data.user_info.user
 
@@ -777,18 +809,18 @@ export async function renderLiveImage(options: RenderLiveImageOptions): Promise<
   const streamExtra = liveItem.stream_url?.extra
   const resolution = streamExtra ? `${streamExtra.width}x${streamExtra.height}` : liveItem.stream_url?.default_resolution
 
-  return await Render(
+  return await renderPushImage(
     e,
     'douyin/live',
     {
-      image_url: liveItem.cover ? liveItem.cover?.url_list[0] : '',
+      image_url: pickChromiumImageUrl(liveItem.cover?.url_list) ?? '',
       text: liveItem.title ?? '',
       partition_title: Detail_Data.live_data.data.partition_road_map?.partition?.title || '未知分区',
       room_id: room_data.owner.web_rid,
       online_viewers: Count(Number(liveItem.room_view_stats?.display_value)),
       total_viewers: liveItem.stats?.total_user_str || '',
       username: user.nickname,
-      avater_url: cdnAvatar(user.avatar_larger.uri),
+      avater_url: getUserAvatar(user),
       fans: Count(user.follower_count),
       share_url: 'https://live.douyin.com/' + room_data.owner.web_rid,
       dynamicTYPE: dynamicTypeLabel,
@@ -803,6 +835,6 @@ export async function renderLiveImage(options: RenderLiveImageOptions): Promise<
       total_favorited: Count(user.total_favorited || 0),
       has_commerce_goods: liveItem.has_commerce_goods || false
     },
-    renderOpts
+    skipWatermark
   )
 }
