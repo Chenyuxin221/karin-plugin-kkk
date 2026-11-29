@@ -24,9 +24,11 @@ type ImageMetadata = {
 
 // 开发态（tsx 跑 src/）捕获真实渲染数据到 template/<路由>/data/captured.json 供面板调试；
 // 生产（lib/ 产物）显式关闭捕获，避免往已安装包里写文件。
-const isDevRuntime = !fileURLToPath(import.meta.url)
-  .replace(/\\/g, '/')
-  .includes('/lib/')
+const runtimeModulePath = fileURLToPath(import.meta.url)
+const isDevRuntime = !runtimeModulePath.replace(/\\/g, '/').includes('/lib/')
+// 生产产物位于 lib/core_chunk，CSS 则固定在 lib/style.css。明确传入该路径，
+// 避免宿主以 NODE_ENV=development 启动时 ktr 错把未发布的开发缓存当作模板样式。
+const bundledStylePath = isDevRuntime ? undefined : pathModule.resolve(pathModule.dirname(runtimeModulePath), '..', 'style.css')
 
 // 字体包解析也发生在构建进程里（那时不能碰 Karin），缺失告警统一挪到运行时的这里输出
 if (templateFonts.missing.length > 0) {
@@ -38,6 +40,7 @@ if (templateFonts.missing.length > 0) {
 const renderTemplate = createTemplateRenderer(import.meta.url, {
   bundledDir: 'lib',
   renderer: {
+    ...(bundledStylePath ? { cssPath: bundledStylePath } : {}),
     outputDir: pathModule.join(karinPathHtml, Root.pluginName),
     htmlFileName: 'timestamp',
     extraStylePaths: templateFonts.map((font) => font.stylesheetPath),

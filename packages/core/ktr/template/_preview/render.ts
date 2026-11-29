@@ -1,10 +1,11 @@
-import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { HtmlWrapper, resolveTemplateStyle } from '@karinjs/template-react'
 import React from 'react'
 import { renderToString } from 'react-dom/server'
+
+import { Root } from '@/root'
 
 import { PreviewLayout } from './components/PreviewLayout'
 import type { PreviewState } from './types'
@@ -25,40 +26,16 @@ type VideoPreviewState = PreviewState & {
   serverNow: number
 }
 
-/**
- * 向上定位 karin-plugin-kkk 包根目录。
- * 生产环境当前模块在 lib/core_chunk 内，向上两级即包根；
- * 开发环境本文件在 packages/template/src/_preview，回退到 monorepo 的 packages/core。
- * @returns core 包根目录绝对路径。
- */
-const findCoreRoot = (): string => {
-  const moduleDir = path.dirname(fileURLToPath(import.meta.url))
-  let dir = moduleDir
-  for (let i = 0; i < 10; i++) {
-    const pkgPath = path.join(dir, 'package.json')
-    if (fs.existsSync(pkgPath)) {
-      try {
-        if (JSON.parse(fs.readFileSync(pkgPath, 'utf-8')).name === 'karin-plugin-kkk') {
-          return dir
-        }
-      } catch {
-        // package.json 解析失败时继续向上找
-      }
-    }
-    const parent = path.dirname(dir)
-    if (parent === dir) break
-    dir = parent
-  }
-  return path.resolve(moduleDir, '..', '..', '..', 'core')
-}
-
 /** 读取并按需内联模板 CSS（相对 url 资源转 data URI）。 */
 const loadInlineTemplateCss = (): string => {
-  const coreRoot = findCoreRoot()
-  const cssPath = resolveTemplateStyle({
-    cachePath: path.join(coreRoot, 'node_modules', '.cache', 'ktr', 'style.css'),
-    distDir: path.join(coreRoot, 'lib')
-  })
+  const distDir = path.join(Root.pluginPath, 'lib')
+  const modulePath = path.relative(Root.pluginPath, fileURLToPath(import.meta.url))
+  const cssPath = modulePath.startsWith(`lib${path.sep}`)
+    ? path.join(distDir, 'style.css')
+    : resolveTemplateStyle({
+        cachePath: path.join(Root.pluginPath, 'node_modules', '.cache', 'ktr', 'style.css'),
+        distDir
+      })
   // HtmlWrapper 只借用它的 CSS 内联能力，不走完整外壳包装。
   return new HtmlWrapper({ cssPath }).loadInlineCss(cssPath)
 }
@@ -91,8 +68,12 @@ export const renderVideoPreviewPage = (options: VideoPreviewRenderOptions): stri
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>临时预览</title>
-${options.fontStylesheetUrls.map((url) => `
-  <link rel="stylesheet" href="${url}" />`).join('')}
+${options.fontStylesheetUrls
+  .map(
+    (url) => `
+  <link rel="stylesheet" href="${url}" />`
+  )
+  .join('')}
   <style>
     * { box-sizing: border-box; }
     :root { --preview-bg: #ffffff; --preview-fg: #0f172a; --preview-muted: #64748b; }
