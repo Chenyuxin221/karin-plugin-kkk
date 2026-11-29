@@ -2,6 +2,51 @@
 
 # Changelog
 
+## [2.46.0-beta.2](https://github.com/ikenxuan/karin-plugin-kkk/compare/v2.46.0-beta.1...v2.46.0-beta.2) (2026-11-29)
+
+
+### ✨ 新功能
+
+* **douyin:** 增加 HEIC 封面处理和候选 URL 解析功能 ([4a1228e](https://github.com/ikenxuan/karin-plugin-kkk/commit/4a1228e678f729fec5bdca2a50903aef217f6ea5))
+* add HEIC image handling and Chromium-compatible image URL selection ([d83e014](https://github.com/ikenxuan/karin-plugin-kkk/commit/d83e01494de2bd14ad75bd1bf009d6923aff001a))
+* **douyin:** improve App parsing and article rendering ([e220708](https://github.com/ikenxuan/karin-plugin-kkk/commit/e220708d5f59ba5bbc0dca66f2bfcc3a2b602e27))
+* **template:** 支持抖音文章 Apple emoji ([72fdc49](https://github.com/ikenxuan/karin-plugin-kkk/commit/72fdc494cadacca59e5dc28c84d98bc89732e1b8))
+* **bilibili:** 优化 CDN 选线与分段下载 (#373) ([5e859f0](https://github.com/ikenxuan/karin-plugin-kkk/commit/5e859f04d3d5f5eae7d8ed4f40746967f6350a9f))
+
+
+### 🐛 错误修复
+
+* **web:** 修复配置面板保存按钮被遗留校验错误锁死 ([806b430](https://github.com/ikenxuan/karin-plugin-kkk/commit/806b43070f02611f60ff0d701747148699c65a2f))
+
+
+### 🧰 其他更新
+
+* **amagi:** sync client-managed session API ([43e45af](https://github.com/ikenxuan/karin-plugin-kkk/commit/43e45afd68d3cfd22ab05c28d168446ae42e981f))
+
+
+### 🧩 接口库更新
+
+* 适配 v7 默认客户端并完善抖音分享口令解析 ([c2065fd](https://github.com/ikenxuan/karin-plugin-kkk/commit/c2065fd4a99b2201a7dcf619d481d39a5c81ebfc))
+
+## [2.46.0-beta.1](https://github.com/ikenxuan/karin-plugin-kkk/compare/v2.46.0-beta.0...v2.46.0-beta.1) (2026-11-18)
+
+
+### 🐛 错误修复
+
+* **douyin:** 修复分享口令漏解析与普通聊天误触发 ([84b9cbc](https://github.com/ikenxuan/karin-plugin-kkk/commit/84b9cbc1d077d0c3e8de7698b849abdbfd1ce8f4))
+
+## [2.46.0-beta.0](https://github.com/ikenxuan/karin-plugin-kkk/compare/v2.45.3...v2.46.0-beta.0) (2026-11-17)
+
+
+### ✨ 新功能
+
+* **douyin:** 实验性新增口令解析与相关配置 (#374) ([4eb9bc7](https://github.com/ikenxuan/karin-plugin-kkk/commit/4eb9bc712dd407d211328ecf13aada7d141c0b14))
+
+
+### 🐛 错误修复
+
+* **bilibili:** 修复视频质量判断条件，确保正确处理清晰度设置 fix #372 ([00cf2d8](https://github.com/ikenxuan/karin-plugin-kkk/commit/00cf2d8b8141605cfaa4fff759394a00becb946e))
+
 ## [2.45.3](https://github.com/ikenxuan/karin-plugin-kkk/compare/v2.45.2...v2.45.3) (2026-11-11)
 
 
