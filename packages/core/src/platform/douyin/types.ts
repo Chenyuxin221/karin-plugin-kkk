@@ -1,14 +1,90 @@
 import type {
-  DouyinUserProfileResponse,
+  DouyinAppParseWorkResponseSuccess,
   DouyinLiveRoomInfoResponse,
   DouyinUserFavoriteListResponse,
+  DouyinUserProfileResponse,
   DouyinUserRecommendListResponse,
   DouyinUserVideoListResponse,
   DouyinVideoWorkResponse
 } from '@ikenxuan/amagi'
 
-type AwemeDetail = NonNullable<DouyinVideoWorkResponse['aweme_detail']>
+/** 普通 Web 的完整媒体结构；移动 Web 的可选字段在获取边界补齐。 */
+type AwemeDetail = Extract<NonNullable<DouyinVideoWorkResponse['aweme_detail']>, { video: { bit_rate: unknown[] } }>
+type DouyinAppParseAwemeDetail = DouyinAppParseWorkResponseSuccess['aweme_detail']
 
+export type DouyinWorkVideo = AwemeDetail['video']
+export type DouyinAppWorkVideo = NonNullable<DouyinAppParseAwemeDetail['video']>
+export type DouyinAnyWorkVideo = DouyinWorkVideo | DouyinAppWorkVideo
+
+/** Web/App 共用的贴字消费结构；图片级贴字可不携带 image_index。 */
+type DouyinStickerText = {
+  image_index?: number
+  track_info?: string | null
+  sticker_config?: string | null
+  type?: number | null
+  tag_interaction?: {
+    title?: string | null
+    custom_tag?: { name?: string | null } | null
+    orientation?: number | null
+    type?: number | null
+  } | null
+}
+
+/** 作品级悬浮贴字；image_index 使用从 0 开始的图片序号。 */
+export type DouyinAwemeSticker = NonNullable<DouyinAppParseAwemeDetail['interaction_stickers']>[number] | DouyinStickerText
+
+/** 单张图片自身携带的悬浮贴字。 */
+export type DouyinImageSticker =
+  | NonNullable<NonNullable<DouyinAppParseAwemeDetail['images']>[number]['interaction_stickers']>[number]
+  | DouyinStickerText
+
+/** 单条图文贴字的可序列化样式；缺省字段由模板的 Tailwind 默认样式补齐。 */
+export interface DouyinImageStickerStyle {
+  /** 文字颜色 */
+  color?: string
+  /** 胶囊背景色 */
+  backgroundColor?: string
+  /** 胶囊描边颜色 */
+  borderColor?: string
+  /** 胶囊描边宽度 */
+  borderWidth?: number
+  /** 圆角像素值 */
+  borderRadius?: number
+  /** 整体不透明度 */
+  opacity?: number
+  /** 字重 */
+  fontWeight?: number
+  /** 可选字体族 */
+  fontFamily?: string
+  /** 可选字号；缺省由模板按贴字高度与文字长度计算 */
+  fontSize?: number
+  /** 左侧装饰点颜色 */
+  indicatorColor?: string
+}
+
+/** 一条已经解析出图片内相对位置和样式的图文贴字。 */
+export interface DouyinImageStickerOverlay {
+  /** 贴字文字 */
+  text: string
+  /** 左边缘，相对图片宽度 0..1；允许越界，由模板裁切 */
+  x: number
+  /** 上边缘，相对图片高度 0..1；允许越界，由模板裁切 */
+  y: number
+  /** 宽度，相对图片宽度 */
+  width: number
+  /** 高度，相对图片高度 */
+  height: number
+  /** 旋转角度（度） */
+  rotation: number
+  /** 缩放比例 */
+  scale: number
+  /** 接口给出的方向标记 */
+  orientation: number
+  /** 接口贴字类型 */
+  type: number
+  /** 可用样式 */
+  style: DouyinImageStickerStyle
+}
 /**
  * 作品列表推送要遍历的条目。
  *
@@ -41,6 +117,7 @@ export interface DouyinTextExtra {
  */
 export interface DouyinAwemeImage {
   url_list: string[]
+  interaction_stickers?: DouyinImageSticker[] | null
   /** 2/缺省为静态图，4 为短片，5 为实况动图 */
   clip_type?: number
   width?: number
@@ -95,10 +172,12 @@ export interface DouyinWorkDetailData {
   video?: AwemeDetail['video']
   music?: AwemeDetail['music']
   images?: DouyinAwemeImage[] | null
+  interaction_stickers?: DouyinAwemeSticker[] | null
   text_extra?: DouyinTextExtra[]
   suggest_words?: {
     suggest_words?: Array<{
       hint_text?: string
+      scene?: string
       words?: Array<{ word?: string }>
     }>
   }
@@ -134,8 +213,8 @@ const parseArticleJson = (value: string): Record<string, unknown> => {
 }
 
 /**
- * 合并文章 App/Web 双端数据：Web 的 article_content 提供 Markdown 正文，App 的
- * fe_data / article_content 优先提供头图；Web 的正文图片与其余字段保留。
+ * 合并移动/桌面 Web 文章数据：桌面 Web 的 article_content 提供 Markdown 正文，
+ * 移动 Web 的 fe_data / article_content 优先提供头图；桌面 Web 的正文图片与其余字段保留。
  */
 export const mergeDouyinArticleInfo = (appInfo: DouyinArticleInfo, webInfo: DouyinArticleInfo): DouyinArticleInfo => {
   const appContent = parseArticleJson(appInfo.article_content)

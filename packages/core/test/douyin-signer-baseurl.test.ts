@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { validateConfig } from '../../web/src/components/common/config-panel/validation'
 import type { ConfigType } from '../../web/src/types/config'
 import defaultConfig from '../config/default_config/config.json'
-import { getDouyinAppSignerBaseUrl } from '../src/platform/douyin/appSignerUrl'
+import { getDouyinAppSignerBaseUrl } from '../src/module/utils/amagi/douyinShare'
 
 const validBaseUrls = [
   { input: 'http://127.0.0.1:8787', baseUrl: 'http://127.0.0.1:8787' },
@@ -49,13 +49,12 @@ describe('抖音签名地址使用 base URL', () => {
     expect(config.laboratory.douyinApp.signUrl).toBe(input)
   })
 
-  it.each(invalidBaseUrls)('WebUI 将 %s 的错误挂到原配置字段', (input) => {
+  it.each(invalidBaseUrls.filter(Boolean))('WebUI 将 %s 的错误挂到原配置字段', (input) => {
     expect(validateConfig(configWithSigner(input))).toHaveProperty('laboratory.douyinApp.signUrl', expect.stringMatching(/base URL/))
   })
 
-  it('功能关闭时仍允许空的签名地址', () => {
+  it('启用免签能力时允许空的签名地址', () => {
     const config = configWithSigner('')
-    config.laboratory.douyinApp.commandParse = false
     expect(validateConfig(config)).not.toHaveProperty('laboratory.douyinApp.signUrl')
   })
 })

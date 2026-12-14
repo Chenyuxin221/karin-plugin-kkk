@@ -61,7 +61,7 @@ export interface ConfigType {
     RemoveWatermark: boolean
     /** 渲染等待时间 */
     RenderWaitTime: number
-    /** 更新推送订阅的渠道（多选）：stable=正式版 beta=测试版 rc=预览版；金丝雀不推送 */
+    /** 更新推送订阅的渠道（多选）：stable=正式版 beta=开发测试版 rc=临近正式版的候选版；金丝雀不推送 */
     UpdateNotifyChannels: Array<'stable' | 'beta' | 'rc'>
     /** 表情回应 */
     EmojiReply: boolean
@@ -119,10 +119,12 @@ export interface ConfigType {
       signUrl: string
       /** 是否在消息中解析抖音 App 分享口令 */
       commandParse: boolean
-      /** 是否使用 App 单作品详情接口解析日常作品 */
+      /** 是否优先使用移动 Web 解析日常作品，不可用时回退 App */
       dailyWork: boolean
-      /** 是否使用 App 评论接口解析作品评论 */
+      /** 是否优先使用移动 Web 获取多图和 Live Photo 评论，不可用时回退 App */
       appComments: boolean
+      /** 是否将 Web/App 图片贴字按接口位置与样式渲染到图片上 */
+      imageStickerOverlay: boolean
     }
   }
 
