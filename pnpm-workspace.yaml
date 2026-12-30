@@ -8,8 +8,8 @@ overrides:
   node-karin: 1.18.0
   typescript: 7.0.2
   ts-json-schema-generator>typescript: 6.0.2
-  fumadocs-twoslash>typescript: 7.1.0-beta
-  vite: 8.4.1
+  fumadocs-twoslash>typescript: 7.1.2
+  vite: 8.4.4
 
 publicHoistPattern:
   - '*sqlite3*'

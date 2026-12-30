@@ -2,6 +2,71 @@
 
 # Changelog
 
+## [2.47.0-beta.1](https://github.com/ikenxuan/karin-plugin-kkk/compare/v2.47.0-beta.0...v2.47.0-beta.1) (2026-12-26)
+
+
+### 🐛 错误修复
+
+* 支持解析 QQ 官方机器人引用图片缓存中的二维码 (#386) ([728826c](https://github.com/ikenxuan/karin-plugin-kkk/commit/728826cd15e137b4244295c500d0b73cc1abb078))
+
+## [2.47.0-beta.0](https://github.com/ikenxuan/karin-plugin-kkk/compare/v2.46.0...v2.47.0-beta.0) (2026-12-26)
+
+
+### ✨ 新功能
+
+* **docs:** migrate to Fumadocs 17 (#385) ([d753ad6](https://github.com/ikenxuan/karin-plugin-kkk/commit/d753ad6fb2067130e17f59ed922030c860778de4))
+
+
+### 🐛 错误修复
+
+* 适配二维码扫描数组结果 (#386) ([e7cd9ba](https://github.com/ikenxuan/karin-plugin-kkk/commit/e7cd9ba830e4edf320c2b9f63831599d17bed88e))
+
+## [2.46.0](https://github.com/ikenxuan/karin-plugin-kkk/compare/v2.45.3...v2.46.0) (2026-12-24)
+
+> 本版本为测试/预览线的转正发布，自上一个 tag 以来没有新增常规提交。完整变更记录见 `2.46.0-rc.2` 及更早的各小节。
+
+## [2.46.0-rc.2](https://github.com/ikenxuan/karin-plugin-kkk/compare/v2.46.0-rc.1...v2.46.0-rc.2) (2026-12-18)
+
+
+### ✨ 新功能
+
+* 配置页滑动切换与轨道动画 (#383) ([4a5480d](https://github.com/ikenxuan/karin-plugin-kkk/commit/4a5480dad91a615e27f840b79a7298d93d536df1))
+
+
+### 🐛 错误修复
+
+* 修复 QQBot 更新提醒引用回复路由 (#382) ([afe7693](https://github.com/ikenxuan/karin-plugin-kkk/commit/afe769316eb888c836645b44aa5089b2724e7c1b))
+
+## [2.46.0-rc.1](https://github.com/ikenxuan/karin-plugin-kkk/compare/v2.46.0-rc.0...v2.46.0-rc.1) (2026-12-17)
+
+
+### 🐛 错误修复
+
+* handle Douyin filtered work responses ([0784e98](https://github.com/ikenxuan/karin-plugin-kkk/commit/0784e984779c971cb99f6bf9f33644f6938349b4))
+* 修复 QQBot 主人更新提醒推送 ([65c8589](https://github.com/ikenxuan/karin-plugin-kkk/commit/65c8589957dff6338b01cb1e3465124d270a2535))
+
+
+### 🧰 其他更新
+
+* update dependencies ([aed1a96](https://github.com/ikenxuan/karin-plugin-kkk/commit/aed1a96ab1d7458ef1ba787756c507847fa11c75))
+
+## [2.46.0-rc.0](https://github.com/ikenxuan/karin-plugin-kkk/compare/v2.46.0-beta.6...v2.46.0-rc.0) (2026-12-15)
+
+
+### ✨ 新功能
+
+* 重设计抖音音乐信息海报并兼容无账号音乐 (#378) ([a3d783e](https://github.com/ikenxuan/karin-plugin-kkk/commit/a3d783ea2a3eef8068cb0aa706bf20d7297b44de))
+
+
+### 🐛 错误修复
+
+* 支持 RedNote 链接解析 (#379) ([3628146](https://github.com/ikenxuan/karin-plugin-kkk/commit/3628146cf4b8686be826c78746ced5e205dd3735))
+
+
+### 🧩 接口库更新
+
+* updat ([a96a2dd](https://github.com/ikenxuan/karin-plugin-kkk/commit/a96a2dd30acf907ad13998b7eb926402e7780aed))
+
 ## [2.46.0-beta.6](https://github.com/ikenxuan/karin-plugin-kkk/compare/v2.46.0-beta.5...v2.46.0-beta.6) (2026-12-13)
 
 
